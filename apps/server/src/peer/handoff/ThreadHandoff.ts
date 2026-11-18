@@ -15,6 +15,7 @@ import {
   type ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -388,12 +389,18 @@ const make = Effect.gen(function* () {
         Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined),
       );
-      const cwd = thread.worktreePath ?? project?.workspaceRoot;
+      // With T3CODE_HANDOFF_SHARED_FILES, both machines already hold the same
+      // files (a synced folder), so the thread moves with its conversation only.
+      const sharedFiles = yield* Config.Boolean("T3CODE_HANDOFF_SHARED_FILES").pipe(
+        Config.withDefault(false),
+        Effect.orElseSucceed(() => false),
+      );
+      const cwd = sharedFiles ? undefined : (thread.worktreePath ?? project?.workspaceRoot);
       // The other repositories the thread works in: its task folder's worktrees, or the
       // project's folders when it runs in the project folder itself. A retry confirming an
       // import skips them: the attempt that sent it already found them clean.
       const taskFolder =
-        thread.worktreePath === null || handoff.confirmingImport === true
+        cwd === undefined || thread.worktreePath === null || handoff.confirmingImport === true
           ? null
           : yield* taskFolders
               .find(thread.worktreePath)
@@ -403,7 +410,7 @@ const make = Effect.gen(function* () {
                 ),
               );
       const trackedFolders =
-        handoff.confirmingImport === true
+        cwd === undefined || handoff.confirmingImport === true
           ? []
           : taskFolder !== null
             ? taskFolder.repositories.map(({ worktreePath, name }) => ({
