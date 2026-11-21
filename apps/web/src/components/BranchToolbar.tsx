@@ -64,6 +64,7 @@ import { PreviousWorktreeItemContent } from "./PreviousWorktreeItemContent";
 import { WorktreeRepositoriesControl } from "./WorktreeRepositoriesControl";
 import { useWorktreeBaseBranch } from "../worktreeRepositoryChoiceStore";
 import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
+import { canMoveThreadsAtom, openThreadHandoffDialog } from "../state/threadHandoff";
 import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
   THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS,
@@ -190,6 +191,8 @@ interface RunContextSelectorProps {
   onUsePreviousWorktree: () => void;
   addTargets: readonly AddProjectTarget[];
   onAddToMachine: (environmentId: EnvironmentId) => void;
+  /** A saved thread, which the machine row then offers to continue elsewhere. */
+  handoffThreadId?: ThreadId | undefined;
 }
 
 const RunContextSelector = memo(function RunContextSelector({
@@ -214,7 +217,9 @@ const RunContextSelector = memo(function RunContextSelector({
   onUsePreviousWorktree,
   addTargets,
   onAddToMachine,
+  handoffThreadId,
 }: RunContextSelectorProps) {
+  const canMoveThread = useAtomValue(canMoveThreadsAtom(environmentId));
   const gt = useGT();
   const m = useMessages();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -304,6 +309,34 @@ const RunContextSelector = memo(function RunContextSelector({
       {isPanel && showEnvironmentIndicator ? workspaceIcon : null}
     </>
   );
+
+  if (
+    isLocked &&
+    isPanel &&
+    showEnvironmentIndicator &&
+    handoffThreadId !== undefined &&
+    canMoveThread
+  ) {
+    return (
+      <Menu>
+        <MenuTrigger
+          render={<ThreadDetailsControl part="select" />}
+          onContextMenu={handleContextMenu}
+          aria-label={gt("Continue this thread on another machine")}
+          data-composer-context-control
+        >
+          {triggerContent}
+        </MenuTrigger>
+        <MenuPopup align="start" side="bottom" className="w-(--anchor-width)">
+          <MenuItem
+            onClick={() => openThreadHandoffDialog(scopeThreadRef(environmentId, handoffThreadId))}
+          >
+            {gt("Continue on another machine…")}
+          </MenuItem>
+        </MenuPopup>
+      </Menu>
+    );
+  }
 
   if (isLocked) {
     return (
@@ -816,6 +849,7 @@ export const BranchToolbar = memo(function BranchToolbar({
             onUsePreviousWorktree={onUsePreviousWorktree}
             addTargets={addTargets}
             onAddToMachine={onAddToMachine}
+            handoffThreadId={isServerThread ? threadId : undefined}
           />
         ) : null}
         {panelSection !== "workspace" ? (

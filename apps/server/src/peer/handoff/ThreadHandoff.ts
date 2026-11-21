@@ -46,10 +46,57 @@ import { projectFolders } from "../../workspace/WorkspaceFolders.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
 import * as HandoffGit from "./HandoffGit.ts";
+import { ServerConfig } from "../../config.ts";
+
+/**
+ * Synced folder pairs from `handoff-paths.json` beside settings, e.g.
+ * `{ "pairs": [["/Users/me/code/app", "/home/me/app"]] }`. A thread in one
+ * moves with its conversation only, to the paired folder: no git needed.
+ */
+type FolderPairs = ReadonlyArray<readonly [string, string]>;
+
+const trimPath = (path: string) => (path.length > 1 ? path.replace(/\/+$/, "") : path);
+
+/** The paths `root` has on the other side of each pair it sits in. */
+export function pairedPaths(root: string, pairs: FolderPairs): ReadonlySet<string> {
+  const here = trimPath(root);
+  const found = new Set<string>();
+  for (const [a, b] of pairs) {
+    for (const [from, to] of [
+      [trimPath(a), trimPath(b)],
+      [trimPath(b), trimPath(a)],
+    ] as const) {
+      if (here === from) found.add(to);
+      else if (here.startsWith(`${from}/`)) found.add(`${to}${here.slice(from.length)}`);
+    }
+  }
+  return found;
+}
+
+export function parseFolderPairs(raw: string): FolderPairs {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const pairs = (parsed as { pairs?: unknown } | null)?.pairs;
+    if (!Array.isArray(pairs)) return [];
+    return pairs.filter(
+      (pair): pair is [string, string] =>
+        Array.isArray(pair) &&
+        pair.length === 2 &&
+        typeof pair[0] === "string" &&
+        typeof pair[1] === "string",
+    );
+  } catch {
+    return [];
+  }
+}
 
 /** What the thread there starts with, unless the move names its own. */
 const DEFAULT_CONTINUATION =
   "This thread was just moved here from another machine, with its conversation and its uncommitted work. Continue where it left off.";
+
+/** The same, for a thread whose folder is synced: its files are already here. */
+const SHARED_FILES_CONTINUATION =
+  "This thread was just moved here from another machine, with its conversation. Its folder is synced, so the files here are the same ones. Continue where it left off.";
 
 type HandoffState = OrchestrationV2ThreadHandoff["state"];
 
@@ -134,6 +181,14 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
+  const serverConfig = yield* Effect.serviceOption(ServerConfig);
+  const folderPairs = Effect.gen(function* () {
+    if (Option.isNone(serverConfig)) return [] as FolderPairs;
+    const raw = yield* fileSystem
+      .readFileString(`${trimPath(serverConfig.value.stateDir)}/handoff-paths.json`)
+      .pipe(Effect.orElseSucceed(() => ""));
+    return raw.trim().length === 0 ? ([] as FolderPairs) : parseFolderPairs(raw);
+  });
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
@@ -199,28 +254,16 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const inspectRemoteProject = Effect.fn("ThreadHandoff.inspectRemoteProject")(function* (
+  /** Every project there, page by page. */
+  const listRemoteProjects = Effect.fn("ThreadHandoff.listRemoteProjects")(function* (
     scope: McpInvocationContext.McpThreadInvocationScope,
     environmentId: EnvironmentId,
-    projectId: ProjectId,
   ) {
-    const here = yield* projects.getById(projectId).pipe(
-      Effect.map(Option.getOrUndefined),
-      Effect.orElseSucceed(() => undefined),
-    );
-    // The project's own identity reads blank while its cache is cold.
-    const key =
-      here === undefined
-        ? undefined
-        : (yield* repositoryIdentities.resolve(here.workspaceRoot))?.canonicalKey;
-    if (key === undefined) {
-      return {
-        projectId: null,
-        projectSelectionRequired: true,
-        reason: "Choose the destination project for this thread.",
-      } as const;
-    }
-    const matchesById = new Map<ProjectId, ThreadHandoffProjectChoice>();
+    const listed: Array<
+      ThreadHandoffProjectChoice & {
+        readonly repositoryIdentity?: { readonly canonicalKey: string } | null | undefined;
+      }
+    > = [];
     let cursor: number | null = 0;
     while (cursor !== null) {
       const page: {
@@ -233,12 +276,74 @@ const make = Effect.gen(function* () {
       } = yield* forwarding
         .call(scope, ProjectToolkit.tools.t3_project_list, environmentId, { limit: 100, cursor })
         .pipe(Effect.mapError(fromRemote));
-      for (const { id, title, workspaceRoot, repositoryIdentity } of page.projects) {
-        if (repositoryIdentity?.canonicalKey === key) {
-          matchesById.set(id, { id, title, workspaceRoot });
-        }
-      }
+      listed.push(...page.projects);
       cursor = page.nextCursor;
+    }
+    return listed;
+  });
+
+  /** The paths this project's folder has in its synced copies, from `handoff-paths.json`. */
+  const syncedPaths = (here: { readonly workspaceRoot: string } | undefined) =>
+    here === undefined
+      ? Effect.succeed(new Set<string>() as ReadonlySet<string>)
+      : folderPairs.pipe(Effect.map((pairs) => pairedPaths(here.workspaceRoot, pairs)));
+
+  /** Whether the project there sits in this project's synced folder: its files are already there. */
+  const inSyncedFolder = Effect.fn("ThreadHandoff.inSyncedFolder")(function* (
+    scope: McpInvocationContext.McpThreadInvocationScope,
+    environmentId: EnvironmentId,
+    projectId: ProjectId,
+    remoteProjectId: ProjectId,
+  ) {
+    const here = yield* projects.getById(projectId).pipe(
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined),
+    );
+    const synced = yield* syncedPaths(here);
+    if (synced.size === 0) return false;
+    const listed = yield* listRemoteProjects(scope, environmentId);
+    const there = listed.find((project) => project.id === remoteProjectId);
+    return there !== undefined && synced.has(trimPath(there.workspaceRoot));
+  });
+
+  const inspectRemoteProject = Effect.fn("ThreadHandoff.inspectRemoteProject")(function* (
+    scope: McpInvocationContext.McpThreadInvocationScope,
+    environmentId: EnvironmentId,
+    projectId: ProjectId,
+  ) {
+    const here = yield* projects.getById(projectId).pipe(
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined),
+    );
+    // A project in this one's synced folder there comes first: its files are already there.
+    const synced = yield* syncedPaths(here);
+    const listed =
+      synced.size === 0 ? undefined : yield* listRemoteProjects(scope, environmentId);
+    if (listed !== undefined) {
+      const bySync = listed.filter((project) => synced.has(trimPath(project.workspaceRoot)));
+      if (bySync.length === 1) return { projectId: bySync[0]!.id, reason: null } as const;
+    }
+    // The project's own identity reads blank while its cache is cold.
+    const key =
+      here === undefined
+        ? undefined
+        : (yield* repositoryIdentities.resolve(here.workspaceRoot))?.canonicalKey;
+    if (key === undefined) {
+      return {
+        projectId: null,
+        projectSelectionRequired: true,
+        reason:
+          synced.size > 0
+            ? `No project there is in this folder's synced copy (${[...synced].join(", ")}). Add it there first.`
+            : "Choose the destination project for this thread.",
+      } as const;
+    }
+    const matchesById = new Map<ProjectId, ThreadHandoffProjectChoice>();
+    for (const { id, title, workspaceRoot, repositoryIdentity } of listed ??
+      (yield* listRemoteProjects(scope, environmentId))) {
+      if (repositoryIdentity?.canonicalKey === key) {
+        matchesById.set(id, { id, title, workspaceRoot });
+      }
     }
     const matches = [...matchesById.values()];
     if (matches.length === 1) return { projectId: matches[0]!.id, reason: null } as const;
@@ -391,10 +496,14 @@ const make = Effect.gen(function* () {
       );
       // With T3CODE_HANDOFF_SHARED_FILES, both machines already hold the same
       // files (a synced folder), so the thread moves with its conversation only.
-      const sharedFiles = yield* Config.Boolean("T3CODE_HANDOFF_SHARED_FILES").pipe(
-        Config.withDefault(false),
-        Effect.orElseSucceed(() => false),
-      );
+      const sharedFiles =
+        (yield* Config.Boolean("T3CODE_HANDOFF_SHARED_FILES").pipe(
+          Config.withDefault(false),
+          Effect.orElseSucceed(() => false),
+        )) ||
+        (yield* inSyncedFolder(scope, handoff.environmentId, thread.projectId, projectId).pipe(
+          Effect.orElseSucceed(() => false),
+        ));
       const cwd = sharedFiles ? undefined : (thread.worktreePath ?? project?.workspaceRoot);
       // The other repositories the thread works in: its task folder's worktrees, or the
       // project's folders when it runs in the project folder itself. A retry confirming an
@@ -471,9 +580,11 @@ const make = Effect.gen(function* () {
           messages: yield* conversation(threadId),
           continuationPrompt:
             handoff.continuationPrompt ??
-            (packed === undefined
-              ? "This thread was moved here with its conversation. Continue where it left off."
-              : DEFAULT_CONTINUATION),
+            (sharedFiles
+              ? SHARED_FILES_CONTINUATION
+              : packed === undefined
+                ? "This thread was moved here with its conversation. Continue where it left off."
+                : DEFAULT_CONTINUATION),
           ...(packed === undefined || attachmentId === undefined
             ? {}
             : {
