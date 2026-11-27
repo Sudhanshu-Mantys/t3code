@@ -322,7 +322,7 @@ const RunContextSelector = memo(function RunContextSelector({
         <MenuTrigger
           render={<ThreadDetailsControl part="select" />}
           onContextMenu={handleContextMenu}
-          aria-label={gt("Continue this thread on another machine")}
+          aria-label={gt`Continue this thread on another machine`}
           data-composer-context-control
         >
           {triggerContent}
@@ -331,7 +331,7 @@ const RunContextSelector = memo(function RunContextSelector({
           <MenuItem
             onClick={() => openThreadHandoffDialog(scopeThreadRef(environmentId, handoffThreadId))}
           >
-            {gt("Continue on another machine…")}
+            {gt`Continue on another machine…`}
           </MenuItem>
         </MenuPopup>
       </Menu>

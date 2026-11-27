@@ -1258,9 +1258,11 @@ it.live("with shared files, a thread moves with its conversation and leaves the 
       );
     }),
   ).pipe(
-    Effect.provide(layerTestHost),
     Effect.provide(
-      ConfigProvider.layer(ConfigProvider.fromUnknown({ T3CODE_HANDOFF_SHARED_FILES: true })),
+      Layer.merge(
+        layerTestHost,
+        ConfigProvider.layer(ConfigProvider.fromUnknown({ T3CODE_HANDOFF_SHARED_FILES: true })),
+      ),
     ),
   ),
 );

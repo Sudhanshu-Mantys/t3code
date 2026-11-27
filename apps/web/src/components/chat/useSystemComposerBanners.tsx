@@ -209,11 +209,8 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
         variant: "warning",
         group: "environment",
         icon: <WifiOffIcon />,
-        title: gt("You're offline"),
-        description: gt(
-          "Waiting for your internet connection. {environment} will reconnect on its own.",
-          { environment: activeEnvironmentUnavailableState.label },
-        ),
+        title: gt`You're offline`,
+        description: gt`Waiting for your internet connection. ${{ environment: activeEnvironmentUnavailableState.label }} will reconnect on its own.`,
       });
     } else if (showUnavailableBanner) {
       items.push({

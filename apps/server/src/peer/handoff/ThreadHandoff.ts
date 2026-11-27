@@ -317,8 +317,7 @@ const make = Effect.gen(function* () {
     );
     // A project in this one's synced folder there comes first: its files are already there.
     const synced = yield* syncedPaths(here);
-    const listed =
-      synced.size === 0 ? undefined : yield* listRemoteProjects(scope, environmentId);
+    const listed = synced.size === 0 ? undefined : yield* listRemoteProjects(scope, environmentId);
     if (listed !== undefined) {
       const bySync = listed.filter((project) => synced.has(trimPath(project.workspaceRoot)));
       if (bySync.length === 1) return { projectId: bySync[0]!.id, reason: null } as const;
