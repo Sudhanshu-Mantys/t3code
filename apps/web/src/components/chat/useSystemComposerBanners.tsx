@@ -20,6 +20,7 @@ import {
   useEnvironmentDisconnectDelay,
   useEnvironmentStateHeldFor,
 } from "../../hooks/useEnvironmentDisconnectDelay";
+import { useDeviceOnline } from "../../hooks/useDeviceOnline";
 import { serverEnvironment } from "../../state/server";
 import { type EnvironmentPresentation } from "../../state/environments";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
@@ -73,6 +74,9 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
   const messages = useMessages();
   const navigate = useNavigate();
   const router = useRouter();
+  // Checked before blaming the server: with no internet, every remote server looks down,
+  // and offering "Disconnect server" then would hide threads for nothing.
+  const deviceOnline = useDeviceOnline();
   const retryEnvironment = useAtomCommand(environmentCatalog.retryNow, { reportFailure: false });
   const setEnvironmentEnabled = useAtomCommand(environmentCatalog.setEnabled, {
     reportFailure: false,
@@ -171,7 +175,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
     const updateRunning = serverUpdateState.status === "running";
     const unavailableConnection = activeEnvironmentUnavailableState?.connection ?? null;
     const disconnectAction =
-      canDisconnectActiveEnvironment && activeEnvironmentUnavailableState ? (
+      deviceOnline && canDisconnectActiveEnvironment && activeEnvironmentUnavailableState ? (
         <Button
           size="xs"
           variant="ghost"
@@ -199,7 +203,19 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
       activeEnvironmentUnavailableState !== null &&
       unavailableConnection !== null &&
       !suppressUnavailableBanner;
-    if (showUnavailableBanner) {
+    if (showUnavailableBanner && !deviceOnline) {
+      items.push({
+        id: `environment-unavailable:${activeEnvironmentUnavailableState.environmentId}`,
+        variant: "warning",
+        group: "environment",
+        icon: <WifiOffIcon />,
+        title: gt("You're offline"),
+        description: gt(
+          "Waiting for your internet connection. {environment} will reconnect on its own.",
+          { environment: activeEnvironmentUnavailableState.label },
+        ),
+      });
+    } else if (showUnavailableBanner) {
       items.push({
         id: `environment-unavailable:${activeEnvironmentUnavailableState.environmentId}`,
         variant: unavailableConnection.phase === "error" ? "error" : "warning",
